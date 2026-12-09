@@ -66,7 +66,10 @@ PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 TH32CS_SNAPPROCESS = 0x00000002
 INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 GW_OWNER = 4
+GWL_STYLE = -16
 GWL_EXSTYLE = -20
+WS_POPUP = 0x80000000
+WS_EX_DLGMODALFRAME = 0x00000001
 WS_EX_TOOLWINDOW = 0x00000080
 ERROR_ALREADY_EXISTS = 183
 
@@ -92,6 +95,18 @@ class HookEvent:
     ts: float
     classified: Classified
     hwnd: int = 0
+    vk: int = 0
+    kind: EventKind | None = None
+    button: str | None = None
+    pt: tuple[int, int] | None = None
+
+
+@dataclass(frozen=True)
+class RawChildControl:
+    hwnd: int
+    class_name: str
+    text: str
+    rect: tuple[int, int, int, int] = (0, 0, 0, 0)
 
 
 @dataclass(frozen=True)
@@ -103,6 +118,11 @@ class RawWindowRecord:
     visible: bool = True
     owner_hwnd: int = 0
     is_tool_window: bool = False
+    class_name: str = ""
+    rect: tuple[int, int, int, int] = (0, 0, 0, 0)
+    is_popup: bool = False
+    is_dialog_frame: bool = False
+    child_controls: tuple[RawChildControl, ...] = ()
 
 
 class WindowBackend(Protocol):
@@ -185,8 +205,18 @@ if IS_WINDOWS:
     user32.GetWindowLongW.restype = wintypes.LONG
     user32.EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
     user32.EnumWindows.restype = wintypes.BOOL
+    user32.EnumChildWindows.argtypes = [wintypes.HWND, WNDENUMPROC, wintypes.LPARAM]
+    user32.EnumChildWindows.restype = wintypes.BOOL
     user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
     user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetClassNameW.restype = ctypes.c_int
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.GetWindowRect.restype = wintypes.BOOL
+    user32.WindowFromPoint.argtypes = [wintypes.POINT]
+    user32.WindowFromPoint.restype = wintypes.HWND
+    user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.GetAncestor.restype = wintypes.HWND
     user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
     user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
     user32.GetAsyncKeyState.restype = ctypes.c_short
@@ -273,11 +303,12 @@ class InputHookThread(threading.Thread):
     def _is_alt_down(self) -> bool:
         return bool(self.classifier.keys_down & ALT_KEYS) or _any_vk_physically_down(ALT_KEYS)
 
-    def _emit(self, raw: RawInput) -> None:
-        hwnd = int(user32.GetForegroundWindow() or 0) if IS_WINDOWS else 0
-        if hwnd != self._last_hwnd:
+    def _emit(self, raw: RawInput, pt: tuple[int, int] | None = None, click_hwnd: int = 0) -> None:
+        fg_hwnd = int(user32.GetForegroundWindow() or 0) if IS_WINDOWS else 0
+        hwnd = click_hwnd or fg_hwnd
+        if fg_hwnd != self._last_hwnd:
             self.classifier.keys_down.clear()
-            self._last_hwnd = hwnd
+            self._last_hwnd = fg_hwnd
         c = self.classifier.classify(raw)
         if not (c.counts or c.hotkey):
             return
@@ -285,7 +316,15 @@ class InputHookThread(threading.Thread):
             if raw.ts - self._last_drag < DRAG_THROTTLE_S:
                 return
             self._last_drag = raw.ts
-        ev = HookEvent(raw.ts, c, hwnd)
+        ev = HookEvent(
+            ts=raw.ts,
+            classified=c,
+            hwnd=hwnd,
+            vk=raw.vk,
+            kind=raw.kind,
+            button=raw.button,
+            pt=pt,
+        )
         try:
             self.out_queue.put_nowait(ev)
         except queue.Full:
@@ -317,18 +356,19 @@ class InputHookThread(threading.Thread):
                 ms = ctypes.cast(l_param, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
                 injected = bool(ms.flags & LLMHF_INJECTED)
                 now = time.time()
+                pt = (int(ms.pt.x), int(ms.pt.y))
                 if w_param == WM_MOUSEMOVE:
                     if self.classifier.buttons_down and (now - self._last_drag >= DRAG_THROTTLE_S):
-                        self._emit(RawInput(EventKind.MOUSE_MOVE, now, injected=injected))
+                        self._emit(RawInput(EventKind.MOUSE_MOVE, now, injected=injected), pt=pt)
                 elif w_param in _BUTTON_MSGS:
                     kind, button = _BUTTON_MSGS[w_param]
-                    self._emit(RawInput(kind, now, button=button, injected=injected))
+                    self._emit(RawInput(kind, now, button=button, injected=injected), pt=pt)
                 elif w_param in (WM_XBUTTONDOWN, WM_XBUTTONUP):
                     button = "x1" if (ms.mouseData >> 16) & 0xFFFF == 1 else "x2"
                     kind = EventKind.BUTTON_DOWN if w_param == WM_XBUTTONDOWN else EventKind.BUTTON_UP
-                    self._emit(RawInput(kind, now, button=button, injected=injected))
+                    self._emit(RawInput(kind, now, button=button, injected=injected), pt=pt)
                 elif w_param in (WM_MOUSEWHEEL, WM_MOUSEHWHEEL):
-                    self._emit(RawInput(EventKind.WHEEL, now, injected=injected))
+                    self._emit(RawInput(EventKind.WHEEL, now, injected=injected), pt=pt)
         except Exception:
             log.exception("mouse hook error")
         return user32.CallNextHookEx(None, n_code, w_param, l_param)
@@ -407,35 +447,97 @@ class _Win32WindowBackend:
             self._exe_cache[pid] = (exe, now_m + EXE_CACHE_TTL_S)
         return exe
 
-    def read_window(self, hwnd: int) -> RawWindowRecord | None:
+    @staticmethod
+    def _window_text(hwnd: int) -> str:
+        length = user32.GetWindowTextLengthW(hwnd)
+        if length <= 0:
+            return ""
+        buf = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, buf, length + 1)
+        return buf.value
+
+    @staticmethod
+    def _window_class(hwnd: int) -> str:
+        buf = ctypes.create_unicode_buffer(128)
+        n = user32.GetClassNameW(hwnd, buf, 128)
+        return buf.value if n > 0 else ""
+
+    @staticmethod
+    def _window_rect(hwnd: int) -> tuple[int, int, int, int]:
+        rc = wintypes.RECT()
+        if user32.GetWindowRect(hwnd, ctypes.byref(rc)):
+            return (int(rc.left), int(rc.top), int(rc.right), int(rc.bottom))
+        return (0, 0, 0, 0)
+
+    def read_child_controls(self, parent_hwnd: int, limit: int = 64) -> tuple[RawChildControl, ...]:
+        if not IS_WINDOWS or not parent_hwnd or not user32.IsWindow(parent_hwnd):
+            return ()
+        children: list[RawChildControl] = []
+
+        @WNDENUMPROC
+        def _child_cb(chwnd: int, _lparam: int) -> bool:
+            if len(children) >= limit:
+                return False
+            try:
+                if not user32.IsWindowVisible(chwnd):
+                    return True
+                txt = self._window_text(int(chwnd)).strip()
+                cls = self._window_class(int(chwnd))
+                rect = self._window_rect(int(chwnd))
+                if txt or cls:
+                    children.append(RawChildControl(int(chwnd), cls, txt, rect))
+            except Exception:
+                pass
+            return True
+
+        try:
+            user32.EnumChildWindows(parent_hwnd, _child_cb, 0)
+        except Exception:
+            pass
+        return tuple(children)
+
+    def read_window(self, hwnd: int, include_children: bool = False) -> RawWindowRecord | None:
         if not IS_WINDOWS or not hwnd or not user32.IsWindow(hwnd):
             return None
         pid = wintypes.DWORD(0)
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         is_sandbox = int(hwnd) in self.sandbox_hwnds
-        if pid.value == self.own_pid and not is_sandbox:
+        owner = int(user32.GetWindow(hwnd, GW_OWNER) or 0)
+        is_sandbox_popup = owner in self.sandbox_hwnds if owner else False
+        if pid.value == self.own_pid and not (is_sandbox or is_sandbox_popup):
             return None
-        length = user32.GetWindowTextLengthW(hwnd)
-        title = ""
-        if length > 0:
-            buf = ctypes.create_unicode_buffer(length + 1)
-            user32.GetWindowTextW(hwnd, buf, length + 1)
-            title = buf.value
-        if is_sandbox:
-            # Mock Sandbox windows simulate ginger-2025.exe top-level windows
-            # during Test Mode without polluting the shift database.
+        title = self._window_text(hwnd)
+        cls_name = self._window_class(hwnd)
+        rect = self._window_rect(hwnd)
+        style = int(user32.GetWindowLongW(hwnd, GWL_STYLE) or 0)
+        ex_style = int(user32.GetWindowLongW(hwnd, GWL_EXSTYLE) or 0)
+        is_popup = bool(style & WS_POPUP) or bool(owner)
+        is_dlg = bool(ex_style & WS_EX_DLGMODALFRAME) or cls_name in (
+            "#32770",
+            "QDialog",
+            "QMessageBox",
+            "QProgressDialog",
+        )
+        children = self.read_child_controls(int(hwnd)) if include_children else ()
+        if is_sandbox or is_sandbox_popup:
+            # Mock Sandbox windows (and their owned confirmation dialogs)
+            # simulate ginger-2025.exe windows during Test Mode without
+            # polluting the shift database.
             return RawWindowRecord(
                 hwnd=int(hwnd),
                 pid=pid.value,
                 title=title,
                 exe_path=DEFAULT_PROCESS_NAME,
                 visible=bool(user32.IsWindowVisible(hwnd)),
-                owner_hwnd=0,
+                owner_hwnd=owner if is_sandbox_popup else 0,
                 is_tool_window=False,
+                class_name=cls_name,
+                rect=rect,
+                is_popup=is_sandbox_popup,
+                is_dialog_frame=is_sandbox_popup or is_dlg,
+                child_controls=children,
             )
         exe = self.exe_for_pid(pid.value)
-        owner = int(user32.GetWindow(hwnd, GW_OWNER) or 0)
-        ex_style = int(user32.GetWindowLongW(hwnd, GWL_EXSTYLE) or 0)
         return RawWindowRecord(
             hwnd=int(hwnd),
             pid=pid.value,
@@ -444,6 +546,11 @@ class _Win32WindowBackend:
             visible=bool(user32.IsWindowVisible(hwnd)),
             owner_hwnd=owner,
             is_tool_window=bool(ex_style & WS_EX_TOOLWINDOW),
+            class_name=cls_name,
+            rect=rect,
+            is_popup=is_popup,
+            is_dialog_frame=is_dlg,
+            child_controls=children,
         )
 
     def list_visible_windows(self) -> list[RawWindowRecord]:
@@ -574,7 +681,16 @@ class ForegroundDetector:
                 else (self.registry.label_for(key) or f"W{len(found) + 1}")
             )
             found.append(
-                WindowInfo(rec.hwnd, rec.pid, rec.title, rec.exe_path, key, label)
+                WindowInfo(
+                    rec.hwnd,
+                    rec.pid,
+                    rec.title,
+                    rec.exe_path,
+                    key,
+                    label,
+                    class_name=rec.class_name,
+                    rect=rec.rect,
+                )
             )
 
         if update_registry:

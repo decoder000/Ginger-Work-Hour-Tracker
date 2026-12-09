@@ -84,6 +84,9 @@ class WindowInfo:
     exe_path: str = ""
     window_key: str = ""
     window_label: str = ""
+    class_name: str = ""
+    rect: tuple[int, int, int, int] = (0, 0, 0, 0)
+    popup_count: int = 0
 
     @property
     def exe_name(self) -> str:

@@ -78,6 +78,7 @@ class TimerStateMachine:
         self.max_tick_gap_s = float(max_tick_gap_s)
         self.state = TimerState.STOPPED
         self.focused = False
+        self.awaiting_action = False
         self.checkpoint = 0.0
         self.last_activity = 0.0
         self.last_seen = 0.0
@@ -108,19 +109,43 @@ class TimerStateMachine:
         return self.last_activity + self.idle_timeout_s
 
     def _check_idle(self, now: float) -> None:
-        """ACTIVE -> IDLE when the idle timeout has elapsed. The gap after
-        the last counting action is credited retroactively as Idle."""
-        if self.state is TimerState.ACTIVE and now >= self._idle_deadline():
+        """Transition to settled IDLE only once ``idle_timeout_s`` has elapsed
+        without a counting action.
+
+        * From ``ACTIVE``: credits active work up to ``last_activity`` and
+          credits the full ``>= idle_timeout_s`` inactive gap retroactively to
+          ``Bucket.IDLE``.
+        * From pre-action focused standby (``IDLE`` with ``awaiting_action``):
+          credits the ``>= idle_timeout_s`` inactive gap to ``Bucket.IDLE``
+          only once the configured idle threshold is reached.
+        """
+        deadline = self._idle_deadline()
+        if now < deadline:
+            return
+        if self.state is TimerState.ACTIVE:
             self._credit(Bucket.ACTIVE, self.checkpoint, self.last_activity)
             self._credit(Bucket.IDLE, max(self.last_activity, self.checkpoint), now)
             self.checkpoint = now
-            self._set_state(TimerState.IDLE, self._idle_deadline())
+            self.awaiting_action = False
+            self._set_state(TimerState.IDLE, deadline)
+        elif self.state is TimerState.IDLE and self.awaiting_action:
+            self._credit(Bucket.IDLE, self.checkpoint, now)
+            self.checkpoint = now
+            self.awaiting_action = False
 
     def _settle(self, now: float) -> None:
         """Credit everything up to ``now`` for the current state."""
         self._check_idle(now)
         if self.state is TimerState.STOPPED:
             self.checkpoint = now
+            return
+        if self.state is TimerState.IDLE and self.awaiting_action:
+            # Focus ended (unfocus / pause / stop / sleep) before any counting
+            # action occurred AND before idle_timeout_s elapsed: neither Active
+            # work nor the Idle threshold was reached.
+            self._credit(Bucket.UNFOCUSED, self.checkpoint, now)
+            self.checkpoint = now
+            self.awaiting_action = False
             return
         self._credit(_STATE_BUCKET[self.state], self.checkpoint, now)
         self.checkpoint = now
@@ -134,11 +159,15 @@ class TimerStateMachine:
                 self.last_activity = min(self.last_activity, now)
             elif self.last_seen and now - self.last_seen > self.max_tick_gap_s:
                 # Suspend/hibernate gap: settle up to the last observed
-                # instant, skip the gap, and resume as idle/unfocused.
+                # instant, skip the gap, and resume as focused standby/unfocused.
                 self._settle(self.last_seen)
                 self.checkpoint = now
+                self.last_activity = now
                 if self.state is TimerState.ACTIVE:
+                    self.awaiting_action = self.focused
                     self._set_state(TimerState.IDLE, now)
+                elif self.state is TimerState.IDLE and self.focused:
+                    self.awaiting_action = True
         self.last_seen = now
         return now
 
@@ -149,6 +178,7 @@ class TimerStateMachine:
         if self.state is not TimerState.STOPPED:
             return
         self.focused = focused
+        self.awaiting_action = bool(focused)
         self.checkpoint = now
         self.last_activity = now
         self.last_seen = now
@@ -159,13 +189,16 @@ class TimerStateMachine:
         if self.state is TimerState.STOPPED:
             return
         self._settle(now)
+        self.awaiting_action = False
         self._set_state(TimerState.STOPPED, now)
 
     def tick(self, now: float) -> None:
         self._observe(now)
-        if self.state is TimerState.ACTIVE:
+        if self.state is TimerState.ACTIVE or (
+            self.state is TimerState.IDLE and self.awaiting_action
+        ):
             self._check_idle(now)
-            # Within the idle window the gap stays pending (not credited).
+            # Within idle_timeout_s the gap stays pending (not credited as Idle).
         elif self.state is not TimerState.STOPPED:
             self._settle(now)
 
@@ -178,7 +211,13 @@ class TimerStateMachine:
             return False
         self._check_idle(now)
         if self.state is TimerState.IDLE:
-            self._credit(Bucket.IDLE, self.checkpoint, now)
+            if self.awaiting_action:
+                # Action arrived within idle_timeout_s of focusing Ginger:
+                # pre-action visual inspection gap becomes Active, not Idle.
+                self._credit(Bucket.ACTIVE, self.checkpoint, now)
+                self.awaiting_action = False
+            else:
+                self._credit(Bucket.IDLE, self.checkpoint, now)
             self._set_state(TimerState.ACTIVE, now)
         else:  # ACTIVE, gap below the timeout -> the gap is active work
             self._credit(Bucket.ACTIVE, self.checkpoint, now)
@@ -192,11 +231,15 @@ class TimerStateMachine:
             return
         self.focused = focused
         if self.state in (TimerState.STOPPED, TimerState.PAUSED):
+            self.awaiting_action = False
             return
         self._settle(now)
         if focused:
+            self.last_activity = now
+            self.awaiting_action = True
             self._set_state(TimerState.IDLE, now)
         else:
+            self.awaiting_action = False
             self._set_state(TimerState.UNFOCUSED, now)
 
     def pause(self, now: float) -> None:
@@ -204,6 +247,7 @@ class TimerStateMachine:
         if self.state in (TimerState.STOPPED, TimerState.PAUSED):
             return
         self._settle(now)
+        self.awaiting_action = False
         self._set_state(TimerState.PAUSED, now)
 
     def resume(self, now: float) -> None:
@@ -211,7 +255,13 @@ class TimerStateMachine:
         if self.state is not TimerState.PAUSED:
             return
         self._settle(now)
-        self._set_state(TimerState.IDLE if self.focused else TimerState.UNFOCUSED, now)
+        if self.focused:
+            self.last_activity = now
+            self.awaiting_action = True
+            self._set_state(TimerState.IDLE, now)
+        else:
+            self.awaiting_action = False
+            self._set_state(TimerState.UNFOCUSED, now)
 
     def drain_credits(self) -> list[Credit]:
         out, self._pending = self._pending, []
@@ -238,6 +288,12 @@ class TimerStateMachine:
                 extra[Bucket.IDLE] += now - max(self.last_activity, self.checkpoint)
             else:
                 extra[Bucket.ACTIVE] += now - self.checkpoint
+        elif self.state is TimerState.IDLE and self.awaiting_action:
+            deadline = self._idle_deadline()
+            if now >= deadline:
+                extra[Bucket.IDLE] += now - self.checkpoint
+            else:
+                extra[Bucket.UNFOCUSED] += now - self.checkpoint
         else:
             extra[_STATE_BUCKET[self.state]] += now - self.checkpoint
         return extra
@@ -253,6 +309,7 @@ class TimerStateMachine:
         return {
             "state": self.state.value,
             "focused": self.focused,
+            "awaiting_action": self.awaiting_action,
             "checkpoint": self.checkpoint,
             "last_activity": self.last_activity,
             "idle_timeout_s": self.idle_timeout_s,
@@ -265,5 +322,13 @@ class TimerStateMachine:
         m.focused = bool(snap.get("focused", False))
         m.checkpoint = float(snap.get("checkpoint", 0.0))
         m.last_activity = float(snap.get("last_activity", m.checkpoint))
+        if "awaiting_action" in snap:
+            m.awaiting_action = bool(snap.get("awaiting_action", False))
+        else:
+            m.awaiting_action = (
+                m.state is TimerState.IDLE
+                and m.focused
+                and (m.checkpoint - m.last_activity) < m.idle_timeout_s
+            )
         m.last_seen = m.checkpoint
         return m

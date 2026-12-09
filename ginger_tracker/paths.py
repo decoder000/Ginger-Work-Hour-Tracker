@@ -95,6 +95,10 @@ class AppPaths:
     def logs(self) -> Path:
         return self.base / "logs"
 
+    @property
+    def detection_debug_log(self) -> Path:
+        return self.base / "detection_debug.log"
+
     def ensure(self) -> "AppPaths":
         for p in (self.base, self.backups, self.exports, self.logs):
             p.mkdir(parents=True, exist_ok=True)

@@ -17,11 +17,18 @@ class StateTransitionTests(unittest.TestCase):
         self.assertIs(sm_started(True).state, TimerState.IDLE)
         self.assertIs(sm_started(False).state, TimerState.UNFOCUSED)
 
-    def test_first_action_makes_active_and_wait_is_idle(self):
-        sm = sm_started()
+    def test_first_action_within_timeout_is_active_and_past_timeout_is_idle(self):
+        sm = sm_started()  # timeout=180.0
         self.assertTrue(sm.activity(T0 + 10))
         self.assertIs(sm.state, TimerState.ACTIVE)
-        self.assertAlmostEqual(sm.totals[Bucket.IDLE], 10)
+        self.assertAlmostEqual(sm.totals[Bucket.IDLE], 0)
+        self.assertAlmostEqual(sm.totals[Bucket.ACTIVE], 10)
+
+        sm_late = sm_started(timeout=180.0)
+        self.assertTrue(sm_late.activity(T0 + 200))
+        self.assertIs(sm_late.state, TimerState.ACTIVE)
+        self.assertAlmostEqual(sm_late.totals[Bucket.IDLE], 200)
+        self.assertAlmostEqual(sm_late.totals[Bucket.ACTIVE], 0)
 
     def test_gaps_below_timeout_are_active(self):
         sm = sm_started()
@@ -70,10 +77,22 @@ class StateTransitionTests(unittest.TestCase):
         sm.set_focus(True, T0 + 80)
         self.assertIs(sm.state, TimerState.IDLE)
         self.assertAlmostEqual(sm.totals[Bucket.UNFOCUSED], 60)
-        sm.activity(T0 + 90)
+        sm.activity(T0 + 90)  # 10 s after refocus (< 180 s idle threshold) -> Active
         sm.stop(T0 + 100)
-        self.assertAlmostEqual(sm.totals[Bucket.IDLE], 10)
-        self.assertAlmostEqual(sm.totals[Bucket.ACTIVE], 30)
+        self.assertAlmostEqual(sm.totals[Bucket.IDLE], 0)
+        self.assertAlmostEqual(sm.totals[Bucket.ACTIVE], 40)
+
+    def test_sub_threshold_focus_without_action_never_pollutes_idle(self):
+        sm = sm_started(True, timeout=180.0)
+        sm.tick(T0 + 39)
+        # Live provisional totals at 39 s (< 180 s) must show 0 Active and 0 Idle
+        live = sm.live_totals(T0 + 39)
+        self.assertAlmostEqual(live[Bucket.ACTIVE], 0.0)
+        self.assertAlmostEqual(live[Bucket.IDLE], 0.0)
+        sm.set_focus(False, T0 + 39)
+        self.assertAlmostEqual(sm.totals[Bucket.ACTIVE], 0.0)
+        self.assertAlmostEqual(sm.totals[Bucket.IDLE], 0.0)
+        self.assertAlmostEqual(sm.totals[Bucket.UNFOCUSED], 39.0)
 
     def test_manual_pause_overrides_everything(self):
         sm = sm_started()

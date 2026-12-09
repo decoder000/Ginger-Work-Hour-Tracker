@@ -4,10 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ginger-tracker"
-version = "1.0.0"
-description = "Local session and map-completion tracker for Ginger 2025 on Windows"
+version = "1.1.0"
+description = "Local session and 3-layer verified map-completion tracker for Ginger 2025 on Windows"
 readme = "README.md"
 requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+ocr = ["winocr; sys_platform == 'win32'", "rapidocr-onnxruntime"]
+build = ["pyinstaller>=6.0"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

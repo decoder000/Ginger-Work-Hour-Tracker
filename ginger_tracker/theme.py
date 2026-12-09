@@ -21,10 +21,12 @@ Typography discipline
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import ctypes
 import sys
 import tkinter as tk
 import tkinter.font as tkfont
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 from .state_machine import TimerState
@@ -189,6 +191,23 @@ class Typography:
     def entry_mono(self) -> tuple:
         return (self.mono, 9)
 
+    # ---- Responsive per-shape font scaling ----
+    def timer_for_shape(self, shape: str) -> tuple:
+        size = 21 if shape == "square" else (12 if shape == "compact" else 15)
+        return (self.mono_semibold, size, "bold") if self._mono_needs_bold_flag else (self.mono_semibold, size)
+
+    def count_for_shape(self, shape: str) -> tuple:
+        size = 12 if shape == "square" else (9 if shape == "compact" else 10)
+        return (self.mono_semibold, size, "bold") if self._mono_needs_bold_flag else (self.mono_semibold, size)
+
+    def unit_for_shape(self, shape: str) -> tuple:
+        size = 10 if shape == "square" else (8 if shape == "compact" else 9)
+        return (self.sans, size)
+
+    def stat_for_shape(self, shape: str) -> tuple:
+        size = 12 if shape == "rectangle" else 10
+        return (self.mono_semibold, size, "bold") if self._mono_needs_bold_flag else (self.mono_semibold, size)
+
 
 def _pick_family(families: dict[str, str], candidates: tuple[str, ...]) -> str | None:
     for c in candidates:
@@ -316,3 +335,36 @@ def apply_window_chrome_theme(window: tk.Tk, palette: ThemePalette) -> None:
         )
     except Exception:
         pass
+
+
+@contextmanager
+def suspend_window_redraws(window: tk.Tk) -> Iterator[None]:
+    """Temporarily suspend Win32 client redraws during an atomic layout/shape
+    swap, then invalidate and repaint once cleanly.
+
+    Suspends ``WM_SETREDRAW`` on Tk's inner client container ``winfo_id()``
+    (never the top-level frame HWND) so the OS window remains visible without
+    DWM fade/flash while eliminating intermediate tearing, flashing, or ghosting.
+    """
+    if sys.platform != "win32":
+        yield
+        return
+    wid: int | None = None
+    try:
+        if window.winfo_viewable():
+            wid = int(window.winfo_id())
+            ctypes.windll.user32.SendMessageW(wid, 0x000B, 0, 0)
+    except Exception:
+        wid = None
+    try:
+        yield
+    finally:
+        if wid is not None:
+            try:
+                u32 = ctypes.windll.user32
+                u32.SendMessageW(wid, 0x000B, 1, 0)
+                u32.RedrawWindow(
+                    wid, None, None, 0x0004 | 0x0001 | 0x0080 | 0x0100
+                )
+            except Exception:
+                pass

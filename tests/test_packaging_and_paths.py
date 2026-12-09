@@ -112,6 +112,39 @@ class PackagingArtifactsTests(unittest.TestCase):
                 self.assertNotIn("unchecked", line.casefold())
         self.assertIn("{localappdata}\\GingerTracker", iss_text)
 
+        # Publisher & Control Panel metadata under [Setup] (no duplicate keys)
+        self.assertIn("AppPublisher=Ridowan Ahmed", iss_text)
+        self.assertIn("VersionInfoCompany=Ridowan Ahmed", iss_text)
+        self.assertIn("VersionInfoCopyright=Copyright (C) 2026 Ridowan Ahmed", iss_text)
+        setup_app_pub_lines = [
+            ln.strip()
+            for ln in iss_text.splitlines()
+            if ln.strip().startswith("AppPublisher=")
+        ]
+        self.assertEqual(setup_app_pub_lines, ["AppPublisher=Ridowan Ahmed"])
+        self.assertEqual(
+            len([ln for ln in iss_text.splitlines() if ln.strip().startswith("VersionInfoCompany=")]),
+            1,
+        )
+        self.assertEqual(
+            len([ln for ln in iss_text.splitlines() if ln.strip().startswith("VersionInfoCopyright=")]),
+            1,
+        )
+
+        # Welcome and finish screen messages include "by Ridowan Ahmed"
+        self.assertIn("[Messages]", iss_text)
+        welcome_lines = [ln for ln in iss_text.splitlines() if ln.strip().startswith("WelcomeLabel2=")]
+        finished_lines = [ln for ln in iss_text.splitlines() if ln.strip().startswith("FinishedLabel=")]
+        self.assertEqual(len(welcome_lines), 1)
+        self.assertEqual(len(finished_lines), 1)
+        self.assertIn("by Ridowan Ahmed", welcome_lines[0])
+        self.assertIn("by Ridowan Ahmed", finished_lines[0])
+
+        # Strictly zero developer credit or author label inside GUI Python modules
+        for py_file in (ROOT / "ginger_tracker").glob("*.py"):
+            src = py_file.read_text(encoding="utf-8")
+            self.assertNotIn("ridowan", src.casefold(), f"Author string leaked into {py_file.name}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,8 +7,8 @@
 
 #define MyAppName "Ginger Tracker"
 #define MyAppShortName "GingerTracker"
-#define MyAppVersion "1.0.0"
-#define MyAppPublisher "Ginger Tracker"
+#define MyAppVersion "1.1.0"
+#define MyAppPublisher "Ridowan Ahmed"
 #define MyAppExeName "GingerTracker.exe"
 
 [Setup]
@@ -16,7 +16,9 @@ AppId={{7E8E1A4B-5C3D-4F22-A911-3E7B8C1D2025}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
-AppPublisher={#MyAppPublisher}
+AppPublisher=Ridowan Ahmed
+VersionInfoCompany=Ridowan Ahmed
+VersionInfoCopyright=Copyright (C) 2026 Ridowan Ahmed
 DefaultDirName={autopf}\{#MyAppShortName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
@@ -37,6 +39,10 @@ WizardStyle=modern
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Messages]
+WelcomeLabel2=This will install [name/ver] by Ridowan Ahmed on your computer.%n%nIt is recommended that you close all other applications before continuing.
+FinishedLabel=Setup has finished installing [name] by Ridowan Ahmed on your computer. The application may be launched by selecting the installed shortcuts.
 
 [Tasks]
 ; Enabled by default (no "unchecked" flag) so a Desktop shortcut is created unless deselected.

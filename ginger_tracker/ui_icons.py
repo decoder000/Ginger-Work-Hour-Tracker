@@ -224,6 +224,28 @@ def _make_icon_sdf(kind: str, stroke_r: float) -> SDF_Fn:
             _sd_polyline(u, v, tray, stroke_r),
         )
 
+    if kind == "settings":
+        # Smooth analytical 6-tooth gear ring with crisp center aperture
+        def _gear_sdf(u: float, v: float) -> float:
+            dx, dy = u - 0.50, v - 0.50
+            r = math.hypot(dx, dy)
+            ang = math.atan2(dy, dx)
+            outer = r - (0.315 + 0.052 * math.cos(6.0 * ang))
+            inner = 0.135 - r
+            return max(outer, inner)
+
+        return _gear_sdf
+
+    if kind == "shape":
+        # Crisp layout / aspect-ratio frame icon
+        h_div = ((0.22, 0.43), (0.78, 0.43))
+        v_div = ((0.48, 0.43), (0.48, 0.75))
+        return lambda u, v: min(
+            abs(_sd_rounded_box(u, v, 0.50, 0.50, 0.30, 0.26, 0.07)) - stroke_r * 0.9,
+            _sd_polyline(u, v, h_div, stroke_r * 0.82),
+            _sd_polyline(u, v, v_div, stroke_r * 0.82),
+        )
+
     raise ValueError(f"Unknown icon kind: {kind}")
 
 

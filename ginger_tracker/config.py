@@ -13,6 +13,8 @@ from dataclasses import asdict, dataclass, field, fields
 
 DEFAULT_PROCESS_NAME = "ginger-2025.exe"
 VALID_THEMES = ("dark", "light")
+DEFAULT_WINDOW_SHAPE = "rectangle"
+VALID_SHAPES = ("rectangle", "square", "compact")
 
 
 @dataclass
@@ -23,6 +25,8 @@ class Settings:
     target_hours: float = 6.0
     # UI appearance theme ("dark" or "light"), persisted across launches.
     theme: str = "dark"
+    # Window / counter layout shape ("rectangle", "square", or "compact"), persisted across launches.
+    window_shape: str = DEFAULT_WINDOW_SHAPE
     # Auto-start the next task cycle after a Ctrl+A submission.
     auto_download: bool = False
     # Delay before the auto-started task cycle begins.
@@ -40,6 +44,9 @@ class Settings:
     backup_keep: int = 30
     # How often accumulated time is flushed to disk (seconds).
     flush_interval_s: float = 2.0
+    # Write detected window titles, UIA strings, and OCR dialog hits to
+    # %LOCALAPPDATA%\GingerTracker\detection_debug.log (off by default).
+    detection_debug_log: bool = False
 
     # ---- serialisation -------------------------------------------------
     def to_rows(self) -> dict[str, str]:
@@ -65,12 +72,17 @@ class Settings:
         self.target_hours = 0.0 if (not math.isfinite(th) or th < 0.0) else round(min(th, 24.0), 4)
         theme_norm = str(self.theme or "dark").strip().casefold()
         self.theme = theme_norm if theme_norm in VALID_THEMES else "dark"
+        shape_norm = str(self.window_shape or DEFAULT_WINDOW_SHAPE).strip().casefold()
+        if shape_norm == "pill":
+            shape_norm = "compact"
+        self.window_shape = shape_norm if shape_norm in VALID_SHAPES else DEFAULT_WINDOW_SHAPE
         self.auto_download = bool(self.auto_download)
         self.auto_download_delay_s = max(0.0, float(self.auto_download_delay_s))
         self.submit_debounce_s = max(0.0, float(self.submit_debounce_s))
         self.backup_interval_min = max(1.0, float(self.backup_interval_min))
         self.backup_keep = max(1, int(self.backup_keep))
         self.flush_interval_s = max(0.5, float(self.flush_interval_s))
+        self.detection_debug_log = bool(self.detection_debug_log)
         self.process_names = [str(p).strip() for p in self.process_names if str(p).strip()]
         self.window_title_patterns = [str(p).strip() for p in self.window_title_patterns if str(p).strip()]
         if not self.process_names and not self.window_title_patterns:

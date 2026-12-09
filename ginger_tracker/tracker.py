@@ -370,8 +370,13 @@ class Tracker:
                 self.sm.totals[b] = 0.0
             self.sm.checkpoint = now
             self.sm.last_activity = now
-            if self.sm.state is TimerState.ACTIVE:
-                self.sm.state = TimerState.IDLE if self.sm.focused else TimerState.UNFOCUSED
+            if self.sm.state in (TimerState.ACTIVE, TimerState.IDLE):
+                if self.sm.focused:
+                    self.sm.state = TimerState.IDLE
+                    self.sm.awaiting_action = True
+                else:
+                    self.sm.state = TimerState.UNFOCUSED
+                    self.sm.awaiting_action = False
         self.storage.reset_day(
             target_day,
             ts=now,
@@ -407,8 +412,16 @@ class Tracker:
         settings.validate()
         self.storage.save_settings(settings)
         self.settings = settings
-        self.sm.tick(self._now())
+        now = self._now()
         self.sm.idle_timeout_s = settings.idle_timeout_s
+        if (
+            self.sm.state is TimerState.IDLE
+            and not self.sm.awaiting_action
+            and self.sm.focused
+            and (now - self.sm.last_activity) < settings.idle_timeout_s
+        ):
+            self.sm.awaiting_action = True
+        self.sm.tick(now)
         for d in self._debouncers.values():
             d.interval_s = settings.submit_debounce_s
 
